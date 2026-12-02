@@ -169,3 +169,44 @@ def test_half_inside_after_a_heavier_cat_and_steady_learning():
     for i, kg in enumerate((3.6, 3.7, 3.15, 3.6)):
         assert ci.record(kg, 50, T0 + timedelta(hours=1 + i))["cat"] == "Pudin"
     assert ci.learned["Pudin"] >= 3.6
+
+
+def test_visit_length_per_cat():
+    ci = _ci()
+    day = timedelta(days=1)
+    ci.record(3.8, 40, T0 - 40 * day)
+    ci.record(3.7, 80, T0 - 3 * day)
+    ci.record(3.9, 60, T0)
+    ci.record(5.5, 100, T0 + timedelta(hours=1))
+    ci.record(None, 300, T0 + timedelta(hours=2))  # unidentified: not counted
+    ci.record(3.8, None, T0 + timedelta(hours=3))  # no duration: not counted
+    today = (T0 + timedelta(hours=3)).date()
+    week = ci.duration_stats(today, 7)
+    assert week["cats"]["Luna"] == {"count": 2, "avg": 70.0, "min": 60, "max": 80}
+    assert week["cats"]["Simba"] == {"count": 1, "avg": 100.0, "min": 100, "max": 100}
+    assert week["since"] == (T0 - 3 * day).date().isoformat()
+    every = ci.duration_stats(today)
+    assert every["cats"]["Luna"] == {"count": 3, "avg": 60.0, "min": 40, "max": 80}
+    assert every["since"] == (T0 - 40 * day).date().isoformat()
+    assert ci.duration_stats(today, 1)["cats"].keys() == {"Luna", "Simba"}
+
+    # a correction moves the visit to the other cat
+    ci.record(5.4, 120, T0 + timedelta(hours=4))
+    ci.reassign_last("Luna")
+    assert ci.duration_stats(today, 1)["cats"]["Luna"] == {"count": 2, "avg": 90.0, "min": 60, "max": 120}
+    assert ci.duration_stats(today, 1)["cats"]["Simba"]["count"] == 1
+
+    # kept on disk once the visits leave the log; worked out from the log for older data
+    stored = ci.as_dict()
+    stored["history"] = stored["history"][:2]
+    again = _ci()
+    again.load(stored)
+    assert again.duration_stats(today) == ci.duration_stats(today)
+    old = _ci()
+    old.load({**ci.as_dict(), "durations": {}})
+    assert old.duration_stats(today) == ci.duration_stats(today)
+
+    # a removed cat drops out
+    luna_only = CatIdentifier(profiles={"Luna": {"weight": 3.8}})
+    luna_only.load(ci.as_dict())
+    assert luna_only.duration_stats(today)["cats"].keys() == {"Luna"}

@@ -144,10 +144,11 @@ The cards load automatically with the integration and follow the UAHPET app. Add
 | `custom:uahpet-litterbox-maintenance-card` | Waste bin drawing and state, when it was last emptied and cleaned, and every active alert with how to fix it (plus a Level button where it helps) |
 | `custom:uahpet-litterbox-mini-card` | One row: status, visits today and a clean button |
 | `custom:uahpet-litterbox-maintenance-mini-card` | One row: waste bin state, when it was emptied, number of alerts |
-| `custom:uahpet-cats-card` / `custom:uahpet-cat-card` | Cats (or one cat): photo or coloured icon, learned weight, visits today, last visit, health alerts. The Cats card has **+ Add a cat** and **Manage cats** (`show_add: false` hides them). Options: `layout: vertical`, `avatar_size` (px), `show_photo`, `columns`, which cats |
+| `custom:uahpet-cats-card` / `custom:uahpet-cat-card` | Cats (or one cat): photo or coloured icon, learned weight, visits today, last visit, health alerts. The Cats card has **+ Add a cat** and **Manage cats** (`show_add: false` hides them). Options: `layout: vertical`, `avatar_size` (px), `show_photo`, `columns`, which cats. `show_duration: true` adds each cat's average visit length over `duration_days` (7, 30, 365 or 0 = all; default 30) |
 | `custom:uahpet-visits-card` | Recent visits with cat, weight, duration and why unidentified ones were not matched. `collapsible: true`, `count`, `expanded_count`, whole history |
 | `custom:uahpet-visits-chart-card` | Visits per day with one bar per cat, 7 or 30 days, tap a day / a cat |
 | `custom:uahpet-weight-chart-card` | Weight of each cat over time, one line per cat in its colour, 7 / 30 / 90 days; the legend shows the latest weight and the change; tap for the values |
+| `custom:uahpet-visit-duration-card` | Compact: average, shortest and longest visit of each cat, with a bar from shortest to longest (mark = average) and the number of visits. Pick 7 days, 30 days, 1 year or All on the card (`days`: 7, 30, 365 or 0 sets the default). Options: `show_bar`, `show_count`, `show_photo`, which cats. Only identified visits with a duration count; the daily figures are kept after the visits leave the stored log |
 
 ```yaml
 type: custom:uahpet-litterbox-card
@@ -171,6 +172,13 @@ show_alerts: true
 type: custom:uahpet-litterbox-stats-card
 days: 7                 # or 30
 metric: visits          # visits, cleanings, duration, weight
+```
+
+```yaml
+type: custom:uahpet-visit-duration-card
+days: 30                # 7, 30, 365 or 0 (all)
+show_bar: true
+show_count: true
 ```
 
 #### Main card drawing (`art_style`)

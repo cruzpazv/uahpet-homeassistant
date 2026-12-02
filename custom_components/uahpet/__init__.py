@@ -13,10 +13,11 @@ from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .const import CONF_CAT_COLOR, CONF_CAT_NAME, CONF_CAT_PICTURE, CONF_CAT_WEIGHT, CONF_CATS, CONF_DEVICE_ID, DOMAIN
 from .coordinator import UahpetConfigEntry, UahpetCoordinator
-from .cats import RECALIBRATE_SAMPLES
+from .cats import RECALIBRATE_SAMPLES, CatIdentifier
 from .frontend import async_register_cards
 from .pictures import async_register_view
 from .sensor import cat_unique_suffixes
@@ -80,6 +81,7 @@ def _cat_coordinator(hass: HomeAssistant, call: ServiceCall) -> UahpetCoordinato
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, ws_visits)
+    websocket_api.async_register_command(hass, ws_visit_durations)
 
     async def _run(call: ServiceCall, action) -> None:
         coordinator = _cat_coordinator(hass, call)
@@ -142,6 +144,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 @callback
 def ws_visits(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """Visits identified by the built-in cat profiles, newest first."""
+    if not (cats := _ws_cats(hass, connection, msg)):
+        return
+    end = msg["offset"] + msg["limit"] if msg["limit"] else None
+    connection.send_result(msg["id"], {"total": len(cats.history), "history": cats.history[msg["offset"]:end]})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/visit_durations",
+        vol.Optional("device_id"): str,
+        vol.Optional("days", default=0): vol.All(int, vol.Range(min=0)),  # 0 = all
+    }
+)
+@callback
+def ws_visit_durations(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Shortest, average and longest visit of each cat over the last `days` days."""
+    if cats := _ws_cats(hass, connection, msg):
+        connection.send_result(msg["id"], cats.duration_stats(dt_util.now().date(), msg["days"]))
+
+
+def _ws_cats(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> CatIdentifier | None:
+    """Cat profiles of the requested litter box (the first one with cats when none is given)."""
     entries = [
         e for e in hass.config_entries.async_entries(DOMAIN)
         if e.state is ConfigEntryState.LOADED and e.runtime_data.cats
@@ -151,10 +175,8 @@ def ws_visits(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
         entries = [e for e in entries if device and e.entry_id in device.config_entries]
     if not entries:
         connection.send_error(msg["id"], "not_found", "No UAHPET litter box with cat profiles")
-        return
-    history = entries[0].runtime_data.cats.history
-    end = msg["offset"] + msg["limit"] if msg["limit"] else None
-    connection.send_result(msg["id"], {"total": len(history), "history": history[msg["offset"]:end]})
+        return None
+    return entries[0].runtime_data.cats
 
 
 @callback

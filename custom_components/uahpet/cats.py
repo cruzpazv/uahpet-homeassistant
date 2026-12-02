@@ -7,7 +7,7 @@ so a UAHPET litter box can tell cats apart on its own.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -57,6 +57,7 @@ class CatIdentifier:
     weights: dict[str, dict[str, float]] = field(default_factory=dict)  # day -> learned weight per cat
     health: dict[str, dict[str, Any]] = field(default_factory=dict)  # cat -> active reason -> detail
     alerted: dict[str, bool] = field(default_factory=dict)  # "no visit in X hours" already sent
+    durations: dict[str, dict[str, list[float]]] = field(default_factory=dict)  # day -> cat -> [visits, total s, shortest, longest]
 
     @property
     def names(self) -> list[str]:
@@ -80,18 +81,42 @@ class CatIdentifier:
         self.weights = dict(data.get("weights", {}))
         self.health = {n: dict(data.get("health", {}).get(n, {})) for n in self.names}
         self.alerted = {n: bool(data.get("alerted", {}).get(n, False)) for n in self.names}
+        self.durations = dict(data.get("durations", {}))
+        for day in {v["time"][:10] for v in self.history} - set(self.durations):  # visits from before 0.8.5
+            self._tally(day)
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "learned": self.learned, "initial": self.initial, "visits_today": self.visits_today,
             "last_visit": self.last_visit, "history": self.history, "day": self.day,
             "daily": self.daily, "weights": self.weights, "health": self.health, "alerted": self.alerted,
+            "durations": self.durations,
         }
 
     # ---------- reads ----------
 
     def visits(self, name: str, now: datetime) -> int:
         return self.visits_today.get(name, 0) if self.day == now.date().isoformat() else 0
+
+    def duration_stats(self, today: date, days: int = 0) -> dict[str, Any]:
+        """Visit length of each cat over the last `days` days (0 = every day kept):
+        number of visits, average, shortest and longest, in seconds."""
+        first = (today - timedelta(days=days - 1)).isoformat() if days else ""
+        totals: dict[str, list[float]] = {}
+        since = None
+        for day in sorted(d for d in self.durations if d >= first):
+            for cat, (n, total, low, high) in self.durations[day].items():
+                if cat not in self.profiles:
+                    continue
+                since = since or day
+                t = totals.setdefault(cat, [0, 0.0, low, high])
+                t[0] += n
+                t[1] += total
+                t[2], t[3] = min(t[2], low), max(t[3], high)
+        return {
+            "since": since,
+            "cats": {c: {"count": int(n), "avg": round(total / n, 1), "min": low, "max": high} for c, (n, total, low, high) in totals.items()},
+        }
 
     # ---------- updates ----------
 
@@ -177,6 +202,7 @@ class CatIdentifier:
         self.history.insert(0, visit)
         del self.history[STORED_HISTORY:]
         if cat:
+            self._tally(visit["time"][:10])
             alerts += self._visit_health(cat, duration)
         return {**visit, "health": alerts}
 
@@ -204,6 +230,7 @@ class CatIdentifier:
             self.last_visit[old] = next((v["time"] for v in self.history if v["cat"] == old), None)
         if visit["weight"] is not None:
             self.learned[cat] = round(learn(self.learned[cat], visit["weight"], self.smoothing), 3)
+        self._tally(visit["time"][:10])
 
     def recalibrate(self, cat: str, weight: float | None = None, samples: int = RECALIBRATE_SAMPLES) -> float:
         """Reset a cat's learned weight: given value, or median of its latest readings."""
@@ -223,6 +250,18 @@ class CatIdentifier:
         self.history = [v for v in self.history if v["cat"] != UNIDENTIFIED]
         self.visits_today[UNIDENTIFIED] = 0
         return before - len(self.history)
+
+    def _tally(self, day: str) -> None:
+        """Sum up one day's visit lengths per cat from the log. Kept after the visits leave the log."""
+        per: dict[str, list[float]] = {}
+        for v in self.history:
+            d = v.get("duration")
+            if v["time"][:10] == day and v["cat"] != UNIDENTIFIED and isinstance(d, (int, float)) and d > 0:
+                per.setdefault(v["cat"], []).append(d)
+        if per:
+            self.durations[day] = {c: [len(d), round(sum(d), 1), min(d), max(d)] for c, d in per.items()}
+        else:
+            self.durations.pop(day, None)
 
     def _typical(self, cat: str, kg: float) -> float:
         """Median of this reading and the cat's latest ones: what the learned weight moves towards."""

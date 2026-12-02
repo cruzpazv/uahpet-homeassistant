@@ -3,7 +3,7 @@
 const DOMAIN = "uahpet";
 const TUYA_PLATFORMS = ["tuya", "xtend_tuya"];
 const PURIFIER_PLATFORMS = [DOMAIN, ...TUYA_PLATFORMS]; // DOMAIN: future local purifier profiles
-const VERSION = "0.8.4";
+const VERSION = "0.8.5";
 const DOCS = "https://github.com/cruzpazv/uahpet-homeassistant";
 // per-cat entities (attribute `cat`): UAHPET cat profiles use cat_learned_weight, Litter Cat Identifier cat_weight
 const CAT_FIELDS = { cat_learned_weight: "weight", cat_weight: "weight", cat_visits_today: "visits", cat_last_visit: "last", cat_health: "health" };
@@ -38,6 +38,9 @@ const I18N = {
     c_cats: "UAHPET cats", c_cats_d: "Each cat: photo, weight, visits today, last visit.", c_cat: "UAHPET cat", c_cat_d: "One cat.",
     c_visits: "UAHPET recent visits", c_visits_d: "Latest visits with the cat, weight and duration; collapsible, whole history.",
     c_chart: "UAHPET visits per day", c_chart_d: "Bars per day with one bar per cat.",
+    c_duration: "UAHPET visit length", c_duration_d: "Shortest, average and longest visit of each cat.",
+    dur_card: "Visit length", year_1: "1 year", all_time: "All", since: "since {d}", min_max: "min {a} · max {b}",
+    ed_duration_days: "Visit length period", ed_show_bar: "Show the min–max bar", ed_show_count: "Show number of visits",
     c_maint_mini: "UAHPET maintenance (compact)", c_maint_mini_d: "One row: waste bin and alerts.",
     c_purifier_mini: "UAHPET air purifier (compact)", c_purifier_mini_d: "One row: state, air quality, filter and power.",
     auto_clean: "Auto clean", sleep_mode: "Do not disturb", child_lock: "Child lock", ionizer: "Ionizer", radar: "Radar",
@@ -136,6 +139,9 @@ const I18N = {
     c_cats: "Gatos UAHPET", c_cats_d: "Cada gato: foto, peso, visitas de hoy, última visita.", c_cat: "Gato UAHPET", c_cat_d: "Un gato.",
     c_visits: "Últimas visitas UAHPET", c_visits_d: "Últimas visitas con gato, peso y duración; desplegable y todo el historial.",
     c_chart: "Visitas por día UAHPET", c_chart_d: "Barras por día con una barra por gato.",
+    c_duration: "Duración de las visitas UAHPET", c_duration_d: "Visita más corta, media y más larga de cada gato.",
+    dur_card: "Duración de las visitas", year_1: "1 año", all_time: "Todo", since: "desde el {d}", min_max: "mín. {a} · máx. {b}",
+    ed_duration_days: "Periodo de la duración", ed_show_bar: "Mostrar la barra mín.–máx.", ed_show_count: "Mostrar número de visitas",
     c_maint_mini: "Mantenimiento UAHPET (compacta)", c_maint_mini_d: "Una fila: cubo de residuos y avisos.",
     c_purifier_mini: "Purificador UAHPET (compacta)", c_purifier_mini_d: "Una fila: estado, calidad del aire, filtro y encendido.",
     auto_clean: "Limpieza automática", sleep_mode: "No molestar", child_lock: "Bloqueo infantil", ionizer: "Ionizador", radar: "Radar",
@@ -1191,7 +1197,13 @@ class CatCardBase extends LitterCard {
     this._src = catSource(this._hass, r.dev);
     return r;
   }
-  extraKey() { return catIds(this._src).map((id) => this._hass.states[id]?.last_updated).join("|"); }
+  extraKey() {
+    const days = this.durDays();
+    const dur = this._src && days !== null ? `|${visitDurations(this, this._src, days).version || 0}|${days}` : "";
+    return catIds(this._src).map((id) => this._hass.states[id]?.last_updated).join("|") + dur;
+  }
+  /** Period of the visit length figures, null when the card shows none. */
+  durDays() { return null; }
   noCats() {
     return `<div class="empty">${esc(t(this._hass, "no_cats"))}</div>${this.addControls(true)}`;
   }
@@ -1250,7 +1262,10 @@ class CatCardBase extends LitterCard {
     const alerts = health?.state === "on" ? (health.attributes.reasons || []).map((r) => t(h, `hl_${r}`, { v: health.attributes[r] })) : [];
     const pic = c.show_photo !== false && catPicture(h, cat);
     const size = Number(c.avatar_size) || 0;
-    const sub = [c.show_visits !== false ? t(h, "today_n", { n: visits }) : "", c.show_last !== false ? lastTxt : ""].filter(Boolean).join(" · ");
+    const days = this.durDays();
+    const dur = days !== null ? visitDurations(this, this._src, days).data?.cats?.[cat.name] : null;
+    const sub = [c.show_visits !== false ? t(h, "today_n", { n: visits }) : "", c.show_last !== false ? lastTxt : "",
+      dur ? t(h, "avg", { t: fmtDur(dur.avg) }) : ""].filter(Boolean).join(" · ");
     return `<button class="cat-tile ${big ? "big" : ""} ${c.layout === "vertical" ? "vertical" : ""} ${alerts.length ? "sick" : ""}" data-act="cat" data-val="${esc(cat.weight || cat.visits)}"
       ${size ? `style="--avatar:${size}px"` : ""}>
       ${pic ? `<img class="avatar" src="${esc(pic)}" alt="">` : `<span class="avatar" style="color:${esc(color)}"><ha-icon icon="mdi:cat"></ha-icon></span>`}
@@ -1266,10 +1281,13 @@ class CatCardBase extends LitterCard {
   }
 }
 
+const tileDurDays = (c) => (c.show_duration ? Number(c.duration_days ?? 30) : null);
+
 class UahpetCatsCard extends CatCardBase {
-  static defaults = { columns: 2, layout: "horizontal", show_photo: true, show_weight: true, show_visits: true, show_last: true, show_add: true };
+  static defaults = { columns: 2, layout: "horizontal", show_photo: true, show_weight: true, show_visits: true, show_last: true, show_add: true, show_duration: false, duration_days: 30 };
   static getConfigElement() { return document.createElement("uahpet-cats-card-editor"); }
   static getStubConfig() { return {}; }
+  durDays() { return tileDurDays(this._config); }
   body() {
     const h = this._hass, c = this._config;
     const head = c.title === "" ? "" : `<div class="card-head"><div class="title">${esc(c.title || t(h, "cats"))}</div></div>`;
@@ -1281,10 +1299,11 @@ class UahpetCatsCard extends CatCardBase {
 }
 
 class UahpetCatCard extends CatCardBase {
-  static defaults = { layout: "horizontal", show_photo: true, show_weight: true, show_visits: true, show_last: true };
+  static defaults = { layout: "horizontal", show_photo: true, show_weight: true, show_visits: true, show_last: true, show_duration: false, duration_days: 30 };
   static getConfigElement() { return document.createElement("uahpet-cat-card-editor"); }
   static getStubConfig(hass) { return { cat: catSource(hass, litterDevices(hass)[0])?.cats[0]?.name || "" }; }
   getCardSize() { return 2; }
+  durDays() { return tileDurDays(this._config); }
   body() {
     if (!this._src) return this.noCats();
     const cat = this._src.cats.find((x) => x.name === this._config.cat);
@@ -1576,6 +1595,93 @@ class UahpetWeightChartCard extends CatCardBase {
     return `${head}<div class="sub">${esc(summary)}</div>
       <div class="chart-box"><svg class="gchart wchart" viewBox="0 0 ${W} ${H + 20}" role="img"><line class="axis" x1="0" x2="${W}" y1="${H + 0.5}" y2="${H + 0.5}"/>
       ${hits}${picked}${lines}${labels}</svg></div><div class="legend">${legend}</div>`;
+  }
+}
+
+/* ---------- visit length per cat ---------- */
+
+const DUR_RANGES = [7, 30, 365, 0];  // days, 0 = every visit kept
+const durLabel = (h, d) => (d === 0 ? t(h, "all_time") : d === 365 ? t(h, "year_1") : t(h, "days_n", { n: d }));
+const durCache = new Map();
+
+/** {count, avg, min, max} per cat from a Litter Cat Identifier history (UAHPET sums them up itself). */
+function summariseDurations(history, days) {
+  const start = startOfToday();
+  start.setDate(start.getDate() - (days - 1));
+  const from = days ? start.getTime() : -Infinity, cats = {};
+  let since = null;
+  for (const v of history) {
+    const d = v.duration, ts = Date.parse(v.time);
+    if (v.cat === "unidentified" || typeof d !== "number" || !(d > 0) || !(ts >= from)) continue;
+    const s = (cats[v.cat] ||= { count: 0, total: 0, min: d, max: d });
+    s.count++; s.total += d; s.min = Math.min(s.min, d); s.max = Math.max(s.max, d);
+    if (since === null || ts < since) since = ts;
+  }
+  for (const s of Object.values(cats)) { s.avg = s.total / s.count; delete s.total; }
+  return { cats, since: since === null ? null : new Date(since).toISOString().slice(0, 10) };
+}
+
+/** Visit length per cat over `days` days, shared by every card of the litter box: fetched again
+    after a new visit or every 10 minutes. Cards waiting for it are drawn again when it arrives. */
+function visitDurations(card, src, days) {
+  const h = card._hass, key = `${src.ws.type}|${src.ws.device_id}|${days}`;
+  const stamp = h.states[src.lastVisit]?.last_updated || "";
+  let e = durCache.get(key);
+  if (!e) durCache.set(key, (e = { waiting: new Set() }));
+  if (e.data) {
+    if (e.busy || (e.stamp === stamp && Date.now() - e.at < 600000)) return e;
+  } else {
+    e.waiting.add(card);
+    if (e.busy) return e;
+  }
+  e.busy = true; e.stamp = stamp; e.at = Date.now();
+  const ask = src.kind === DOMAIN
+    ? h.callWS({ type: `${DOMAIN}/visit_durations`, device_id: src.ws.device_id, days })
+    : h.callWS({ ...src.ws, limit: 0 }).then((res) => summariseDurations(res.history || [], days));
+  ask.then((data) => { e.data = data; }, () => { e.data ||= { cats: {}, since: null }; }).finally(() => {
+    e.busy = false;
+    e.version = (e.version || 0) + 1;
+    const cards = [...e.waiting];
+    e.waiting.clear();
+    for (const c of cards) { c._key = null; c._render(); }
+  });
+  e.waiting.add(card);
+  return e;
+}
+
+class UahpetDurationCard extends CatCardBase {
+  static defaults = { days: 30, show_photo: true, show_bar: true, show_count: true };
+  static getConfigElement() { return document.createElement("uahpet-visit-duration-card-editor"); }
+  static getStubConfig() { return { days: 30 }; }
+  getCardSize() { return 3; }
+
+  durDays() { return this._days ?? Number(this._config.days ?? 30); }
+  handle(act, key, val) { if (act === "days") this._days = Number(val); else super.handle(act, key, val); }
+
+  body() {
+    const h = this._hass, c = this._config, days = this.durDays();
+    const range = DUR_RANGES.map((d) => `<button class="chip ${d === days ? "sel" : ""}" data-act="days" data-val="${d}">${esc(durLabel(h, d))}</button>`).join("");
+    const head = `<div class="card-head">${c.title === "" ? "" : `<div class="title">${esc(c.title || t(h, "dur_card"))}</div>`}<div class="range">${range}</div></div>`;
+    if (!this._src) return head + this.noCats();
+    const data = visitDurations(this, this._src, days).data;
+    if (!data) return `${head}<div class="empty">${esc(t(h, "loading"))}</div>`;
+    const wanted = Array.isArray(c.cats) && c.cats.length ? c.cats : null;
+    const cats = this._src.cats.filter((cat) => (!wanted || wanted.includes(cat.name)) && data.cats?.[cat.name]);
+    if (!cats.length) return `${head}<div class="empty">${esc(t(h, "no_data"))}</div>`;
+    const top = Math.max(...cats.map((cat) => data.cats[cat.name].max)) || 1;
+    const pct = (v) => Math.max(0, Math.min(100, (v / top) * 100)).toFixed(1);
+    const rows = cats.map((cat) => {
+      const s = data.cats[cat.name], color = catColor(h, cat, this._src.cats.indexOf(cat), c);
+      const pic = c.show_photo !== false && catPicture(h, cat);
+      const sub = [t(h, "min_max", { a: fmtDur(s.min), b: fmtDur(s.max) }), c.show_count !== false ? t(h, "visits_n", { n: s.count }) : ""].filter(Boolean).join(" · ");
+      const bar = c.show_bar !== false ? `<div class="dur-bar" style="--cat:${esc(color)}"><span class="dur-span" style="left:${pct(s.min)}%;width:${(pct(s.max) - pct(s.min)).toFixed(1)}%"></span><span class="dur-mark" style="left:${pct(s.avg)}%"></span></div>` : "";
+      return `<button class="dur-row" data-act="cat" data-val="${esc(cat.weight || cat.visits)}">
+        ${pic ? `<img class="avatar" src="${esc(pic)}" alt="">` : `<span class="avatar" style="color:${esc(color)}"><ha-icon icon="mdi:cat"></ha-icon></span>`}
+        <span class="dur-body"><span class="dur-top"><span class="cat-name">${esc(cat.name)}</span><span class="dur-avg">${esc(fmtDur(s.avg))}</span></span>
+          ${bar}<span class="sub">${esc(sub)}</span></span></button>`;
+    }).join("");
+    const since = days === 0 && data.since ? `<div class="sub">${esc(t(h, "since", { d: new Intl.DateTimeFormat(locale(h), { day: "numeric", month: "short", year: "numeric" }).format(new Date(`${data.since}T12:00:00`)) }))}</div>` : "";
+    return `${head}${since}<div class="dur-list">${rows}</div>`;
   }
 }
 
@@ -2072,6 +2178,15 @@ const STYLE = `<style>
   .cat-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cat-kg { font-size: 1.3em; font-weight: 500; font-variant-numeric: tabular-nums; }
   .cat-tile.big .cat-kg { font-size: 1.6em; }
+  .dur-list { display: flex; flex-direction: column; gap: 10px; }
+  .dur-row { display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; }
+  .dur-row .avatar { width: 40px; height: 40px; background: var(--soft); } .dur-row .avatar ha-icon { --mdc-icon-size: 24px; }
+  .dur-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .dur-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .dur-avg { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .dur-bar { position: relative; height: 6px; border-radius: 3px; background: var(--soft); }
+  .dur-span { position: absolute; top: 0; bottom: 0; min-width: 4px; border-radius: 3px; background: color-mix(in srgb, var(--cat) 45%, transparent); }
+  .dur-mark { position: absolute; top: -3px; width: 4px; height: 12px; margin-left: -2px; border-radius: 2px; background: var(--cat); }
   .cat-alert { display: flex; align-items: center; gap: 4px; color: var(--bad); font-size: .85em; margin-top: 2px; }
   .cat-alert ha-icon { --mdc-icon-size: 16px; flex: none; }
   .tbl { overflow-x: auto; } .tbl.scroll { max-height: 420px; overflow-y: auto; }
@@ -2138,10 +2253,10 @@ const catNames = (hass, config) => catSource(hass, config?.device_id || litterDe
 define("uahpet-cats-card", UahpetCatsCard);
 define("uahpet-cats-card-editor", makeEditor((h, c) => [DEVICE_FIELD, TITLE_FIELD,
   { name: "cats", selector: { select: { multiple: true, mode: "list", options: catNames(h, c) } } },
-  { name: "columns", selector: { number: { min: 1, max: 4, mode: "box" } } }, { name: "layout", selector: { select: { mode: "dropdown", options: ["horizontal", "vertical"].map((v) => ({ value: v, label: t(h, `lay_${v}`) })) } } }, { name: "avatar_size", selector: { number: { min: 24, max: 200, step: 4, mode: "box", unit_of_measurement: "px" } } }, bool("show_photo"), bool("show_weight"), bool("show_visits"), bool("show_last"), bool("show_add")], D(UahpetCatsCard)));
+  { name: "columns", selector: { number: { min: 1, max: 4, mode: "box" } } }, { name: "layout", selector: { select: { mode: "dropdown", options: ["horizontal", "vertical"].map((v) => ({ value: v, label: t(h, `lay_${v}`) })) } } }, { name: "avatar_size", selector: { number: { min: 24, max: 200, step: 4, mode: "box", unit_of_measurement: "px" } } }, bool("show_photo"), bool("show_weight"), bool("show_visits"), bool("show_last"), bool("show_duration"), { name: "duration_days", selector: { select: { mode: "dropdown", options: DUR_RANGES.map((d) => ({ value: d, label: durLabel(h, d) })) } } }, bool("show_add")], D(UahpetCatsCard)));
 define("uahpet-cat-card", UahpetCatCard);
 define("uahpet-cat-card-editor", makeEditor((h, c) => [DEVICE_FIELD,
-  { name: "cat", selector: { select: { mode: "dropdown", options: catNames(h, c) } } }, { name: "layout", selector: { select: { mode: "dropdown", options: ["horizontal", "vertical"].map((v) => ({ value: v, label: t(h, `lay_${v}`) })) } } }, { name: "avatar_size", selector: { number: { min: 24, max: 200, step: 4, mode: "box", unit_of_measurement: "px" } } }, bool("show_photo"), bool("show_weight"), bool("show_visits"), bool("show_last")], D(UahpetCatCard)));
+  { name: "cat", selector: { select: { mode: "dropdown", options: catNames(h, c) } } }, { name: "layout", selector: { select: { mode: "dropdown", options: ["horizontal", "vertical"].map((v) => ({ value: v, label: t(h, `lay_${v}`) })) } } }, { name: "avatar_size", selector: { number: { min: 24, max: 200, step: 4, mode: "box", unit_of_measurement: "px" } } }, bool("show_photo"), bool("show_weight"), bool("show_visits"), bool("show_last"), bool("show_duration"), { name: "duration_days", selector: { select: { mode: "dropdown", options: DUR_RANGES.map((d) => ({ value: d, label: durLabel(h, d) })) } } }], D(UahpetCatCard)));
 define("uahpet-visits-card", UahpetVisitsCard);
 define("uahpet-visits-card-editor", makeEditor(() => [DEVICE_FIELD, TITLE_FIELD,
   { name: "count", selector: { number: { min: 1, max: 50, mode: "box" } } }, bool("collapsible"),
@@ -2151,6 +2266,11 @@ define("uahpet-visits-chart-card", UahpetVisitsChartCard);
 define("uahpet-visits-chart-card-editor", makeEditor((h) => [DEVICE_FIELD, TITLE_FIELD, choice(h, "days", [7, 30]), bool("show_unidentified")], D(UahpetVisitsChartCard)));
 define("uahpet-weight-chart-card", UahpetWeightChartCard);
 define("uahpet-weight-chart-card-editor", makeEditor((h) => [DEVICE_FIELD, TITLE_FIELD, choice(h, "days", [7, 30, 90])], D(UahpetWeightChartCard)));
+define("uahpet-visit-duration-card", UahpetDurationCard);
+define("uahpet-visit-duration-card-editor", makeEditor((h, c) => [DEVICE_FIELD, TITLE_FIELD,
+  { name: "days", selector: { select: { mode: "dropdown", options: DUR_RANGES.map((d) => ({ value: d, label: durLabel(h, d) })) } } },
+  { name: "cats", selector: { select: { multiple: true, mode: "list", options: catNames(h, c) } } },
+  bool("show_photo"), bool("show_bar"), bool("show_count")], D(UahpetDurationCard)));
 define("uahpet-litterbox-maintenance-mini-card", UahpetMaintenanceMiniCard);
 define("uahpet-litterbox-maintenance-mini-card-editor", makeEditor(() => [DEVICE_FIELD]));
 define("uahpet-purifier-mini-card", UahpetPurifierMiniCard);
@@ -2167,6 +2287,7 @@ for (const [type, name] of [
   ["uahpet-litterbox-settings-card", "c_settings"], ["uahpet-litterbox-maintenance-card", "c_maint"], ["uahpet-litterbox-mini-card", "c_mini"],
   ["uahpet-litterbox-maintenance-mini-card", "c_maint_mini"],
   ["uahpet-cats-card", "c_cats"], ["uahpet-cat-card", "c_cat"], ["uahpet-visits-card", "c_visits"], ["uahpet-visits-chart-card", "c_chart"], ["uahpet-weight-chart-card", "c_weight"],
+  ["uahpet-visit-duration-card", "c_duration"],
   ["uahpet-purifier-card", "c_purifier"], ["uahpet-purifier-bar-card", "c_purifier_bar"], ["uahpet-purifier-mini-card", "c_purifier_mini"],
 ]) {
   if (!window.customCards.some((c) => c.type === type)) {

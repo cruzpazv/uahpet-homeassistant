@@ -75,6 +75,11 @@ async def test_cats_end_to_end(hass: HomeAssistant, fake_client, hass_ws_client)
     await ws.send_json({"id": 1, "type": f"{DOMAIN}/visits", "device_id": device.id})
     res = await ws.receive_json()
     assert res["result"]["total"] == 1 and res["result"]["history"][0]["cat"] == "Simba"
+    await ws.send_json({"id": 2, "type": f"{DOMAIN}/visit_durations", "device_id": device.id, "days": 7})
+    res = await ws.receive_json()
+    simba = res["result"]["cats"]["Simba"]
+    assert simba["count"] == 1 and simba["min"] == simba["avg"] == simba["max"] > 0 and res["result"]["since"]
+    assert "Luna" not in res["result"]["cats"]
 
     # remove Luna: her entities go away, Simba's history stays
     r = await hass.config_entries.options.async_init(entry.entry_id)
